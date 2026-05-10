@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>贪吃蛇</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    * { font-family: 'Inter', system-ui, sans-serif; }
+    canvas { image-rendering: pixelated; }
+  </style>
+</head>
+<body class="bg-slate-900 min-h-screen flex items-center justify-center select-none">
+
+  <div class="bg-slate-800 rounded-2xl shadow-2xl p-8 flex flex-col items-center gap-6 border border-slate-700">
+    <!-- Header -->
+    <div class="flex items-center gap-3">
+      <span class="text-3xl">🐍</span>
+      <h1 class="text-2xl font-bold text-white tracking-tight">贪吃蛇</h1>
+    </div>
+
+    <!-- Score -->
+    <div class="flex items-center gap-8">
+      <div class="text-center">
+        <p class="text-xs font-medium text-slate-400 uppercase tracking-wider mb-1">当前得分</p>
+        <p id="score" class="text-3xl font-bold text-emerald-400 tabular-nums">0</p>
+      </div>
+      <div class="text-center">
+        <p class="text-xs font-medium text-slate-400 uppercase tracking-wider mb-1">最高分</p>
+        <p id="highScore" class="text-3xl font-bold text-amber-400 tabular-nums">0</p>
+      </div>
+    </div>
+
+    <!-- Game Canvas -->
+    <div class="relative">
+      <canvas id="game" class="rounded-lg bg-slate-900 border-2 border-slate-700 shadow-inner"></canvas>
+      <!-- Overlay for non-playing states -->
+      <div id="overlay" class="absolute inset-0 flex items-center justify-center bg-slate-900/80 rounded-lg transition-opacity duration-200">
+        <div class="text-center">
+          <p id="overlayTitle" class="text-2xl font-bold text-white mb-2">准备开始</p>
+          <p id="overlayHint" class="text-sm text-slate-400">按 空格键 或点击下方按钮开始</p>
+          <p id="overlayScore" class="hidden text-lg font-semibold text-emerald-400 mt-2"></p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Buttons -->
+    <div class="flex gap-3">
+      <button id="btnStart" class="px-6 py-2.5 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-white font-semibold rounded-lg transition-all duration-150 shadow-lg shadow-emerald-500/25">
+        开始游戏
+      </button>
+      <button id="btnPause" class="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-white font-semibold rounded-lg transition-all duration-150 shadow-lg shadow-amber-500/25 hidden">
+        暂停
+      </button>
+    </div>
+
+    <!-- Controls hint -->
+    <p class="text-xs text-slate-500">方向键 ↑↓←→ 控制移动 &nbsp;|&nbsp; 空格 开始/暂停</p>
+  </div>
+
+<script>
+(() => {
+  // ── Config ──────────────────────────────
+  const COLS = 20;
+  const ROWS = 20;
+  const CELL = 24;
+  const BASE_SPEED = 130; // ms per tick
+  const SPEED_STEP = 3;    // ms faster per food eaten
+  const MIN_SPEED = 60;
+
+  // ── DOM refs ───────────────────────────
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const highScoreEl = document.getElementById('highScore');
+  const overlay = document.getElementById('overlay');
+  const overlayTitle = document.getElementById('overlayTitle');
+  const overlayHint = document.getElementById('overlayHint');
+  const overlayScore = document.getElementById('overlayScore');
+  const btnStart = document.getElementById('btnStart');
+  const btnPause = document.getElementById('btnPause');
+
+  canvas.width = COLS * CELL;
+  canvas.height = ROWS * CELL;
+
+  // ── State ───────────────────────────────
+  let snake, food, direction, nextDirection, score, highScore, gameState, tickTimer;
+
+  // "idle" | "playing" | "paused" | "gameover"
+  // gameState === 'idle' → 还没开始
+  // gameState === 'playing' → 运行中
+  // gameState === 'paused' → 暂停
+  // gameState === 'gameover' → 结束
+
+  highScore = parseInt(localStorage.getItem('snakeHighScore')) || 0;
+  highScoreEl.textContent = highScore;
+
+  // ── Helpers ─────────────────────────────
+  function randInt(min, max) {
+    return Math.floor(Math.random() * (max - min + 1)) + min;
+  }
+
+  function pointEq(a, b) {
+    return a.x === b.x && a.y === b.y;
+  }
+
+  function snakeHasPoint(p) {
+    return snake.some(s => pointEq(s, p));
+  }
+
+  function spawnFood() {
+    const free = [];
+    for (let x = 0; x < COLS; x++) {
+      for (let y = 0; y < ROWS; y++) {
+        if (!snakeHasPoint({ x, y })) free.push({ x, y });
+      }
+    }
+    return free[randInt(0, free.length - 1)];
+  }
+
+  function setState(state) {
+    gameState = state;
+    // Show/hide overlay
+    if (state === 'playing') {
+      overlay.classList.add('hidden');
+      btnStart.textContent = '重新开始';
+      btnStart.classList.remove('bg-emerald-500', 'hover:bg-emerald-400');
+      btnStart.classList.add('bg-slate-600', 'hover:bg-slate-500');
+      btnPause.classList.remove('hidden');
+      btnPause.textContent = '暂停';
+    } else {
+      overlay.classList.remove('hidden');
+      btnPause.classList.add('hidden');
+      btnStart.textContent = '开始游戏';
+      btnStart.classList.remove('bg-slate-600', 'hover:bg-slate-500');
+      btnStart.classList.add('bg-emerald-500', 'hover:bg-emerald-400');
+
+      if (state === 'idle') {
+        overlayTitle.textContent = '准备开始';
+        overlayHint.textContent = '按 空格键 或点击下方按钮开始';
+        overlayHint.classList.remove('hidden');
+        overlayScore.classList.add('hidden');
+      } else if (state === 'paused') {
+        overlayTitle.textContent = '已暂停';
+        overlayHint.classList.remove('hidden');
+        overlayHint.textContent = '按 空格键 继续游戏';
+        overlayScore.classList.add('hidden');
+      } else if (state === 'gameover') {
+        overlayTitle.textContent = '游戏结束';
+        overlayHint.textContent = '按 空格键 重新开始';
+        overlayHint.classList.remove('hidden');
+        overlayScore.textContent = `最终得分: ${score}`;
+        overlayScore.classList.remove('hidden');
+      }
+    }
+  }
+
+  // ── Init game ───────────────────────────
+  function init() {
+    const midX = Math.floor(COLS / 2);
+    const midY = Math.floor(ROWS / 2);
+    snake = [
+      { x: midX, y: midY },
+      { x: midX - 1, y: midY },
+      { x: midX - 2, y: midY },
+    ];
+    direction = { x: 1, y: 0 };
+    nextDirection = { x: 1, y: 0 };
+    score = 0;
+    food = spawnFood();
+    scoreEl.textContent = '0';
+  }
+
+  // ── Game loop ───────────────────────────
+  function tick() {
+    if (gameState !== 'playing') return;
+
+    direction = nextDirection;
+
+    const head = snake[0];
+    const newHead = { x: head.x + direction.x, y: head.y + direction.y };
+
+    // Wall collision
+    if (newHead.x < 0 || newHead.x >= COLS || newHead.y < 0 || newHead.y >= ROWS) {
+      return gameOver();
+    }
+    // Self collision (check against body without tail since tail will move)
+    const willGrow = pointEq(newHead, food);
+    const bodyToCheck = willGrow ? snake : snake.slice(0, -1);
+    if (bodyToCheck.some(s => pointEq(s, newHead))) {
+      return gameOver();
+    }
+
+    snake.unshift(newHead);
+
+    if (willGrow) {
+      score += 10;
+      scoreEl.textContent = score;
+      food = spawnFood();
+      clearInterval(tickTimer);
+      const speed = Math.max(MIN_SPEED, BASE_SPEED - Math.floor(score / 10) * SPEED_STEP);
+      tickTimer = setInterval(tick, speed);
+    } else {
+      snake.pop();
+    }
+
+    draw();
+  }
+
+  function gameOver() {
+    clearInterval(tickTimer);
+    if (score > highScore) {
+      highScore = score;
+      localStorage.setItem('snakeHighScore', highScore);
+      highScoreEl.textContent = highScore;
+    }
+    setState('gameover');
+    draw();
+  }
+
+  function start() {
+    init();
+    setState('playing');
+    draw();
+    const speed = Math.max(MIN_SPEED, BASE_SPEED);
+    clearInterval(tickTimer);
+    tickTimer = setInterval(tick, speed);
+  }
+
+  function togglePause() {
+    if (gameState === 'playing') {
+      clearInterval(tickTimer);
+      setState('paused');
+    } else if (gameState === 'paused') {
+      setState('playing');
+      const speed = Math.max(MIN_SPEED, BASE_SPEED - Math.floor(score / 10) * SPEED_STEP);
+      tickTimer = setInterval(tick, speed);
+    }
+  }
+
+  // ── Draw ────────────────────────────────
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Grid lines
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 0.5;
+    for (let x = 0; x <= COLS; x++) {
+      ctx.beginPath();
+      ctx.moveTo(x * CELL, 0);
+      ctx.lineTo(x * CELL, canvas.height);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= ROWS; y++) {
+      ctx.beginPath();
+      ctx.moveTo(0, y * CELL);
+      ctx.lineTo(canvas.width, y * CELL);
+      ctx.stroke();
+    }
+
+    // Food (pulsing dot)
+    const fx = food.x * CELL + CELL / 2;
+    const fy = food.y * CELL + CELL / 2;
+    ctx.fillStyle = '#f43f5e';
+    ctx.beginPath();
+    ctx.arc(fx, fy, CELL / 2 - 2, 0, Math.PI * 2);
+    ctx.fill();
+    // inner highlight
+    ctx.fillStyle = '#fb7185';
+    ctx.beginPath();
+    ctx.arc(fx - 1, fy - 1, CELL / 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Snake
+    snake.forEach((seg, i) => {
+      const x = seg.x * CELL;
+      const y = seg.y * CELL;
+      const radius = 3;
+
+      // Gradient from head to tail
+      const t = i / Math.max(snake.length - 1, 1);
+      const r = Math.round(52 + (1 - t) * 100);
+      const g = Math.round(211 + (1 - t) * 40);
+      const b = Math.round(153 + (1 - t) * 20);
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+
+      // Rounded rect
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + CELL - radius, y);
+      ctx.arcTo(x + CELL, y, x + CELL, y + radius, radius);
+      ctx.lineTo(x + CELL, y + CELL - radius);
+      ctx.arcTo(x + CELL, y + CELL, x + CELL - radius, y + CELL, radius);
+      ctx.lineTo(x + radius, y + CELL);
+      ctx.arcTo(x, y + CELL, x, y + CELL - radius, radius);
+      ctx.lineTo(x, y + radius);
+      ctx.arcTo(x, y, x + radius, y, radius);
+      ctx.closePath();
+      ctx.fill();
+
+      // Eyes on head
+      if (i === 0) {
+        ctx.fillStyle = '#fff';
+        const cx = x + CELL / 2;
+        const cy = y + CELL / 2;
+        const ex = direction.x === 0 ? 4 : (direction.x > 0 ? 3 : -3);
+        const ey = direction.y === 0 ? 4 : (direction.y > 0 ? 3 : -3);
+        ctx.beginPath();
+        ctx.arc(cx + ex - 2, cy + ey - 2, 2.5, 0, Math.PI * 2);
+        ctx.arc(cx + ex + 2, cy + ey + 2, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#1e293b';
+        ctx.beginPath();
+        ctx.arc(cx + ex - 2, cy + ey - 2, 1.2, 0, Math.PI * 2);
+        ctx.arc(cx + ex + 2, cy + ey + 2, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+  }
+
+  // ── Input ───────────────────────────────
+  window.addEventListener('keydown', (e) => {
+    const key = e.key;
+
+    // Prevent page scrolling on arrow keys / space
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(key)) {
+      e.preventDefault();
+    }
+
+    if (key === ' ' || key === 'Spacebar') {
+      if (gameState === 'idle' || gameState === 'gameover') {
+        return start();
+      }
+      if (gameState === 'playing' || gameState === 'paused') {
+        return togglePause();
+      }
+      return;
+    }
+
+    if (gameState !== 'playing') return;
+
+    switch (key) {
+      case 'ArrowUp':
+        if (direction.y !== 1) nextDirection = { x: 0, y: -1 };
+        break;
+      case 'ArrowDown':
+        if (direction.y !== -1) nextDirection = { x: 0, y: 1 };
+        break;
+      case 'ArrowLeft':
+        if (direction.x !== 1) nextDirection = { x: -1, y: 0 };
+        break;
+      case 'ArrowRight':
+        if (direction.x !== -1) nextDirection = { x: 1, y: 0 };
+        break;
+    }
+  });
+
+  // ── Button handlers ─────────────────────
+  btnStart.addEventListener('click', () => {
+    if (gameState === 'playing' || gameState === 'paused') return;
+    start();
+  });
+
+  btnPause.addEventListener('click', togglePause);
+
+  // ── Initial draw ────────────────────────
+  init();
+  setState('idle');
+  draw();
+})();
+</script>
+</body>
+</html>
